@@ -161,14 +161,15 @@ class TestAuraCore(unittest.TestCase):
 
     def test_end_to_end_controller_execution(self):
         """Verify complete assistant controller execution cycle."""
-        # Test battery status query
-        response = self.controller.handle_user_input("battery status batao", is_voice=False)
+        # Test battery status query returns real percentage / power info
+        response = self.controller.handle_user_input("kitna charging hai", is_voice=False)
         self.assertTrue(len(response) > 0)
-        self.assertIn("battery", response.lower())
+        self.assertTrue("%" in response or "ac power" in response.lower())
 
-        # Test volume query
+        # Test volume query returns actual numeric percentage
         vol_response = self.controller.handle_user_input("check volume", is_voice=False)
         self.assertIn("volume", vol_response.lower())
+        self.assertIn("%", vol_response)
 
     def test_phase1_privacy_wake_word_and_state_machine(self):
         """Verify Phase 1 privacy gate, local wake-word matching, mute, and state machine."""
@@ -266,6 +267,54 @@ class TestAuraCore(unittest.TestCase):
         finally:
             wake_wav.unlink(missing_ok=True)
             normal_wav.unlink(missing_ok=True)
+
+    def test_phase2_floating_orb_collapse_expand_and_hide(self):
+        """Verify FloatingOrbWidget starts as compact circle, expands on call, collapses, and hides without stopping AURA."""
+        import os
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        from PySide6.QtWidgets import QApplication
+        from aura.ui.floating_widget import FloatingOrbWidget
+
+        app = QApplication.instance() or QApplication([])
+        hidden_called = []
+        widget = FloatingOrbWidget(on_hide_callback=lambda: hidden_called.append(True))
+
+        # Starts collapsed as small circle (72x72) with command input hidden
+        self.assertFalse(widget._expanded)
+        self.assertEqual(widget.width(), FloatingOrbWidget.COLLAPSED_W)
+        self.assertEqual(widget.height(), FloatingOrbWidget.COLLAPSED_H)
+        self.assertTrue(widget.cmd_input.isHidden())
+
+        # Expand to full panel (360x120)
+        widget.expand_panel()
+        self.assertTrue(widget._expanded)
+        self.assertEqual(widget.width(), FloatingOrbWidget.EXPANDED_W)
+        self.assertEqual(widget.height(), FloatingOrbWidget.EXPANDED_H)
+        self.assertFalse(widget.cmd_input.isHidden())
+
+        # Collapse back to circle
+        widget.collapse_to_orb()
+        self.assertFalse(widget._expanded)
+        self.assertEqual(widget.width(), FloatingOrbWidget.COLLAPSED_W)
+        self.assertTrue(widget.cmd_input.isHidden())
+
+        # Hide to tray callback fires while controller keeps running
+        widget.hide_to_background()
+        self.assertEqual(hidden_called, [True])
+        self.assertNotEqual(self.controller.state, AssistantState.APPLICATION_EXITING)
+
+        # Toggle visibility (show -> hide -> show) and hotkey filter
+        from aura.ui.hotkey_manager import GlobalHotkeyManager, WM_HOTKEY
+        widget.show_widget(expanded=False)
+        self.assertTrue(widget.isVisible())
+        widget.toggle_visibility()
+        self.assertFalse(widget.isVisible())
+        widget.toggle_visibility()
+        self.assertTrue(widget.isVisible())
+
+        hk = GlobalHotkeyManager(app, widget.toggle_visibility)
+        self.assertEqual(hk.shortcut_label, "Ctrl+Alt+A")
+        widget.close()
 
 
 if __name__ == "__main__":

@@ -307,12 +307,16 @@ class AssistantController:
                 return res.confirmation_prompt
 
         # -------------------------------------------------------------
-        # 5. Formulate Voice Response
+        # 5. Formulate Voice Response (never override live query results or failures)
         # -------------------------------------------------------------
-        if plan.voice_response:
-            final_response = plan.voice_response
-        elif action_results:
+        query_tools = {"get_battery_status", "get_system_status", "get_volume"}
+        has_failure = any(not r.success for r in action_results)
+        has_query = any(r.tool_name in query_tools for r in action_results)
+
+        if action_results and (has_failure or has_query or not plan.voice_response):
             final_response = " ".join([r.message for r in action_results if r.message])
+        elif plan.voice_response:
+            final_response = plan.voice_response
         else:
             final_response = f"Mujhe samajh nahi aaya ki '{command_to_process}' kaise karna hai."
 

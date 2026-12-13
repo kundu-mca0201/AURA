@@ -140,7 +140,6 @@ class LocalWakeWordListener:
         if self._use_grammar:
             candidate_phrases = [
                 "hey aura", "hey ora", "hey hora",
-                "aura", "aurora",
                 "hello aura", "suno aura", "ok aura", "okay aura",
             ]
             if callable(find_fn):

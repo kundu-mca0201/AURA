@@ -57,11 +57,12 @@ class IntentEngine:
                 res = self._parse_single_clause(sub, context)
                 if res and res.tasks:
                     all_tasks.extend(res.tasks)
-                    summaries.append(res.response_template)
+                    if res.response_template:
+                        summaries.append(res.response_template)
 
             if all_tasks:
                 combined_response = " aur ".join(summaries)
-                if not combined_response.endswith((".", "!")):
+                if combined_response and not combined_response.endswith((".", "!")):
                     combined_response += "."
                 return IntentResult(
                     raw_command=clean,
@@ -156,19 +157,19 @@ class IntentEngine:
                 raw_command=text,
                 intent="GET_VOLUME",
                 tasks=[ParsedTask(tool_name="get_volume", parameters={}, summary="Checked volume")],
-                response_template="Current volume check kar rahi hoon"
+                response_template=""
             )
 
         # ---------------------------------------------------------------------
         # 2. System Status & Battery
         # ---------------------------------------------------------------------
-        # Battery query (supports: "battery kitni hai", "status of battery", "battery status", "charge kitna hai", etc.)
-        if any(w in lower for w in ("battery", "charging", "charge kitna")):
+        # Battery query (supports: "battery kitni hai", "kitna charging hai", "laptop kitna charge hai", etc.)
+        if any(w in lower for w in ("battery", "charging", "charge kitna", "kitna charge", "kitni charge", "charge hai")):
             return IntentResult(
                 raw_command=text,
                 intent="GET_BATTERY_STATUS",
                 tasks=[ParsedTask(tool_name="get_battery_status", parameters={}, summary="Checked battery")],
-                response_template="Battery status check kar rahi hoon"
+                response_template=""
             )
 
         # Laptop usage / time on computer / Uptime:
@@ -178,7 +179,7 @@ class IntentEngine:
                 raw_command=text,
                 intent="GET_SYSTEM_STATUS",
                 tasks=[ParsedTask(tool_name="get_system_status", parameters={}, summary="Checked system metrics")],
-                response_template="System metrics check kar rahi hoon"
+                response_template=""
             )
 
         # Lock PC

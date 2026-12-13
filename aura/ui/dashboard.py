@@ -191,3 +191,9 @@ def open_dashboard_window() -> None:
 def open_activity_window() -> None:
     open_dashboard_window()
 
+
+def close_dashboard_window() -> None:
+    global _dashboard_window
+    if _dashboard_window is not None:
+        _dashboard_window.close()
+

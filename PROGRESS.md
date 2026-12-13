@@ -9,8 +9,8 @@
 |---|---|---|---|
 | **Phase 0** | **Existing Project Audit** | ✅ **COMPLETED** | Full codebase audit, concurrency & privacy gap analysis, Python 3.13.2 dependency check. |
 | **Phase 1** | **Privacy-Focused Wake-Word System** | ✅ **COMPLETED** | Local offline `vosk` wake-word standby (`BACKGROUND_STANDBY`), 8-state machine + valid transition enforcement, TTS/mic race fix, zero standby cloud STT. |
-| **Phase 2** | **Background Running & Hide Popup** | 🔄 **NEXT** | Hide/show widget, full system tray controls, background operation without exit. |
-| **Phase 3** | **Continuous Running & Windows Startup** | 🔄 **PENDING** | Opt-in "Launch AURA at Windows Startup" in Settings. |
+| **Phase 2** | **Background Running & Hide Popup** | ✅ **COMPLETED** | Compact circular orb by default, click-to-expand panel, collapse (`—`), hide to tray (`✖`), full PySide6 tray menu (`Show/Hide AURA`, `Dashboard`, `Standby`, `Mute/Unmute`, `Exit`). |
+| **Phase 3** | **Continuous Running & Windows Startup** | 🔄 **NEXT** | Opt-in "Launch AURA at Windows Startup" in Settings. |
 | **Phase 4** | **Voice-Controlled Application Lifecycle** | 🔄 **PENDING** | Voice sleep, stop listening, hide/show yourself, and safe app exit (`turn yourself off`). |
 | **Phase 5** | **Microphone Privacy Controls** | 🔄 **PENDING** | Complete mute/unmute UI + tray controls and zero-capture enforcement. |
 | **Phase 6** | **Automatic History Clearing Settings** | 🔄 **PENDING** | Privacy Settings UI & SQLite retention policy engine. |

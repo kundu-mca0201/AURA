@@ -117,7 +117,11 @@ class SystemControls:
             "memory_total_gb": round(mem.total / (1024**3), 2),
             "uptime_formatted": f"{hours}h {minutes}m",
             "battery": battery,
-            "message": f"CPU usage is {cpu}%, RAM is {mem.percent}%, and battery is {battery['percent']}%."
+            "message": (
+                f"CPU usage is {cpu}%, RAM is {mem.percent}%, "
+                f"system uptime is {hours} hours {minutes} minutes, "
+                f"and battery is {battery['percent']}%."
+            )
         }
 
     @staticmethod
