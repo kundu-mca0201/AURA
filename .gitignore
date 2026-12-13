@@ -1,0 +1,31 @@
+# Environment & Secrets
+.env
+.env.local
+*.key
+*.pem
+
+# Local Runtime Data, Database & Logs (never commit personal history)
+data/
+*.db
+*.sqlite
+*.sqlite3
+*.log
+
+# Python Bytecode & Virtual Environments
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+env/
+
+# Packaging & Build Artifacts
+build/
+dist/
+*.egg-info/
+
+# IDE & OS Files
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
