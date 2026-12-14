@@ -65,7 +65,8 @@ class SpeechToTextEngine:
         self,
         timeout: float = 7.0,
         phrase_time_limit: float = 10.0,
-        stop_event: Optional[threading.Event] = None
+        stop_event: Optional[threading.Event] = None,
+        confirmation_mode: bool = False,
     ) -> Optional[str]:
         """Listens to the microphone once during active command capture and returns transcribed text."""
         if stop_event and stop_event.is_set():
@@ -101,6 +102,9 @@ class SpeechToTextEngine:
             return None
         except Exception as e:
             logger.error("Error during audio recording: %s", e)
+            with self._lock:
+                self._microphone = None
+                self._is_calibrated = False
             time.sleep(0.3)
             return None
         finally:
@@ -110,9 +114,9 @@ class SpeechToTextEngine:
         if audio is None or (stop_event and stop_event.is_set()):
             return None
 
-        return self.transcribe_audio(audio)
+        return self.transcribe_audio(audio, confirmation_mode=confirmation_mode)
 
-    def transcribe_audio(self, audio: sr.AudioData) -> Optional[str]:
+    def transcribe_audio(self, audio: sr.AudioData, confirmation_mode: bool = False) -> Optional[str]:
         """Transcribes captured command audio using Google STT with offline Vosk fallback."""
         try:
             text = self.recognizer.recognize_google(
@@ -125,16 +129,17 @@ class SpeechToTextEngine:
                 self.event_bus.publish(AuraEvent.SPEECH_TRANSCRIBED, {"text": clean_text})
                 return clean_text
         except sr.UnknownValueError:
-            logger.debug("Command speech was unintelligible.")
+            logger.debug("Cloud STT did not recognize utterance; trying offline Vosk fallback.")
+            return self._transcribe_offline_vosk(audio, confirmation_mode=confirmation_mode)
         except sr.RequestError as e:
             logger.warning("Cloud STT unreachable (%s); attempting offline Vosk transcription.", e)
-            return self._transcribe_offline_vosk(audio)
+            return self._transcribe_offline_vosk(audio, confirmation_mode=confirmation_mode)
         except Exception as e:
             logger.error("STT transcription error: %s", e)
         return None
 
-    def _transcribe_offline_vosk(self, audio: sr.AudioData) -> Optional[str]:
-        """Offline fallback transcription using local Vosk model when internet is unavailable."""
+    def _transcribe_offline_vosk(self, audio: sr.AudioData, confirmation_mode: bool = False) -> Optional[str]:
+        """Offline fallback transcription using local Vosk model."""
         try:
             model_path = self.config.vosk_model_path
             if not model_path.exists():
@@ -145,10 +150,18 @@ class SpeechToTextEngine:
                 self._offline_model = vosk.Model(str(model_path))
 
             pcm_data = audio.get_raw_data(convert_rate=16000, convert_width=2)
-            rec = vosk.KaldiRecognizer(self._offline_model, 16000)
+            if confirmation_mode:
+                confirm_grammar = json.dumps([
+                    "yes", "yeah", "yep", "sure", "ok", "okay",
+                    "confirm", "send", "call", "no", "cancel", "stop", "[unk]",
+                ])
+                rec = vosk.KaldiRecognizer(self._offline_model, 16000, confirm_grammar)
+            else:
+                rec = vosk.KaldiRecognizer(self._offline_model, 16000)
             rec.AcceptWaveform(pcm_data)
             result = json.loads(rec.FinalResult())
             clean_text = result.get("text", "").strip()
+            clean_text = " ".join(tok for tok in clean_text.split() if tok != "[unk]").strip()
             if clean_text:
                 logger.info("Transcribed (offline Vosk): '%s'", clean_text)
                 self.event_bus.publish(AuraEvent.SPEECH_TRANSCRIBED, {"text": clean_text})

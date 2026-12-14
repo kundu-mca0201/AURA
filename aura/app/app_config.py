@@ -5,30 +5,38 @@ Handles configuration parameters, environment variables, and runtime defaults.
 
 from __future__ import annotations
 import os
+import sys
 from pathlib import Path
 from dataclasses import dataclass, field
 from dotenv import load_dotenv
 
-# Base Paths
+# Base Paths (frozen EXE uses _MEIPASS for read-only bundled assets and LOCALAPPDATA for per-user data)
+IS_FROZEN = bool(getattr(sys, "frozen", False))
 PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
-AURA_DIR = PROJECT_ROOT / "aura"
+BUNDLE_DIR = Path(getattr(sys, "_MEIPASS", PROJECT_ROOT)) if IS_FROZEN else PROJECT_ROOT
+AURA_DIR = BUNDLE_DIR / "aura"
 RESOURCES_DIR = AURA_DIR / "resources"
 VOSK_MODEL_DIR = RESOURCES_DIR / "models" / "vosk-model-small-en-in-0.4"
-DATA_DIR = PROJECT_ROOT / "data"
+
+if IS_FROZEN:
+    _local_appdata = Path(os.getenv("LOCALAPPDATA", str(Path.home() / "AppData" / "Local")))
+    DATA_DIR = _local_appdata / "ProjectAURA"
+    ENV_FILE = DATA_DIR / ".env"
+else:
+    DATA_DIR = PROJECT_ROOT / "data"
+    ENV_FILE = PROJECT_ROOT / ".env"
+
 LOGS_DIR = DATA_DIR / "logs"
 CACHE_DIR = DATA_DIR / "cache"
 DB_PATH = DATA_DIR / "aura_system.db"
 
-# Ensure runtime directories exist
+# Ensure per-user runtime directories exist
 for path in (DATA_DIR, LOGS_DIR, CACHE_DIR):
     path.mkdir(parents=True, exist_ok=True)
 
-# Load environment variables
-ENV_FILE = PROJECT_ROOT / ".env"
+# Load environment variables (never bundle developer secrets inside EXE)
 if ENV_FILE.exists():
     load_dotenv(ENV_FILE)
-else:
-    load_dotenv()
 
 
 @dataclass
@@ -53,14 +61,16 @@ class VoiceConfig:
 
 @dataclass
 class AIConfig:
-    provider: str = os.getenv("AURA_AI_PROVIDER", "gemini")  # 'gemini', 'openai', 'groq', 'local'
+    provider: str = os.getenv("AURA_AI_PROVIDER", "gemini")  # 'gemini', 'openai', 'groq', 'ollama', 'local'
     gemini_api_key: str = os.getenv("GEMINI_API_KEY", "")
     openai_api_key: str = os.getenv("OPENAI_API_KEY", "")
     groq_api_key: str = os.getenv("GROQ_API_KEY", "")
-    model_name: str = os.getenv("AURA_AI_MODEL", "gemini-1.5-flash")
+    ollama_url: str = os.getenv("OLLAMA_URL", "http://localhost:11434")
+    model_name: str = os.getenv("AURA_AI_MODEL", "gemini-2.5-flash")
     temperature: float = 0.2
     max_tokens: int = 512
     enable_fallback_intent: bool = True
+    enable_web_knowledge: bool = True
 
 
 @dataclass
@@ -107,4 +117,33 @@ def get_config() -> AuraConfig:
     if _config_instance is None:
         _config_instance = AuraConfig()
     return _config_instance
+
+
+def refresh_ai_config_from_store() -> None:
+    """Loads persisted AI provider/model preferences and DPAPI-encrypted keys into runtime config."""
+    cfg = get_config()
+    try:
+        from aura.database.db_manager import DatabaseManager
+        from aura.security.credential_store import get_credential_store
+
+        db = DatabaseManager()
+        creds = get_credential_store()
+
+        saved_provider = db.get_preference("ai_provider")
+        saved_model = db.get_preference("ai_model")
+        if saved_provider:
+            cfg.ai.provider = str(saved_provider)
+        if saved_model:
+            cfg.ai.model_name = str(saved_model)
+
+        for field_name, secret_key in (
+            ("gemini_api_key", "GEMINI_API_KEY"),
+            ("openai_api_key", "OPENAI_API_KEY"),
+            ("groq_api_key", "GROQ_API_KEY"),
+        ):
+            secret_val = creds.get_secret(secret_key)
+            if secret_val:
+                setattr(cfg.ai, field_name, secret_val)
+    except Exception:
+        pass
 

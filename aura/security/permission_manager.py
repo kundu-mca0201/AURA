@@ -66,10 +66,24 @@ class PermissionManager:
             return "Are you sure you want to shut down your laptop? Please confirm."
         elif tool_name == "system_restart":
             return "Are you sure you want to restart your laptop? Please confirm."
+        elif tool_name == "system_sleep":
+            return "Do you want me to put your laptop to sleep? Please confirm."
+        elif tool_name == "flush_dns_and_renew":
+            return "Do you want me to flush the Windows DNS resolver cache? Please confirm."
         elif tool_name == "delete_file":
             target = parameters.get("filepath", "this file")
             return f"Deleting '{target}' is permanent. Do you confirm deletion?"
-        elif tool_name in ("send_email", "send_whatsapp_message"):
+        elif tool_name == "send_whatsapp_message":
+            recipient = parameters.get("recipient") or "the open chat"
+            msg_preview = str(parameters.get("message", "")).strip()
+            if msg_preview:
+                return f"Send '{msg_preview}' to {recipient} on WhatsApp? Say Yes or No."
+            return f"Send this WhatsApp message to {recipient}? Say Yes or No."
+        elif tool_name == "call_whatsapp_contact":
+            recipient = parameters.get("recipient") or "the open contact"
+            call_type = "video call" if parameters.get("video") else "voice call"
+            return f"Do you want me to start a WhatsApp {call_type} with {recipient}? Please confirm."
+        elif tool_name == "send_email":
             recipient = parameters.get("recipient", "the recipient")
             return f"Would you like me to send this message to {recipient}? Please confirm."
         return f"This action ({tool_name}) requires confirmation. Do you want to proceed?"

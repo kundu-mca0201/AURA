@@ -1,1 +1,1 @@
-# Project Aura Package
+"""External integrations package for Project AURA."""

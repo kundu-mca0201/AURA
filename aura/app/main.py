@@ -5,24 +5,35 @@ and full PySide6 system tray controls.
 """
 
 from __future__ import annotations
+import os
 import sys
 import signal
 from pathlib import Path
 
-# Ensure project root is in sys.path
-PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
-if str(PROJECT_ROOT) not in sys.path:
-    sys.path.insert(0, str(PROJECT_ROOT))
+os.environ.setdefault("PYGAME_HIDE_SUPPORT_PROMPT", "1")
+
+# Ensure project root is in sys.path when running from source
+if not getattr(sys, "frozen", False):
+    PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
+    if str(PROJECT_ROOT) not in sys.path:
+        sys.path.insert(0, str(PROJECT_ROOT))
 
 from PySide6.QtWidgets import QApplication, QSystemTrayIcon, QMenu, QMessageBox
 from PySide6.QtGui import QIcon, QPixmap, QPainter, QColor
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, QObject, Signal
 
 from aura.app.bootstrap import bootstrap_aura
 from aura.core.assistant_controller import get_assistant_controller, AssistantState
+from aura.core.event_bus import get_event_bus, AuraEvent
 from aura.ui.floating_widget import FloatingOrbWidget
 from aura.ui.dashboard import open_dashboard_window, close_dashboard_window
+from aura.ui.settings import open_settings_window, close_settings_window
+from aura.ui.summary_popup import SummaryBridge, open_summary_window, close_summary_window
 from aura.ui.hotkey_manager import GlobalHotkeyManager
+
+
+class _LifecycleBridge(QObject):
+    exit_signal = Signal()
 
 
 def _create_tray_icon() -> QIcon:
@@ -51,16 +62,40 @@ def main() -> int:
 
     tray: QSystemTrayIcon | None = None
     hotkey_mgr: GlobalHotkeyManager | None = None
+    exiting = {"flag": False}
 
     def exit_aura() -> None:
+        if exiting["flag"]:
+            return
+        exiting["flag"] = True
         if hotkey_mgr is not None:
             hotkey_mgr.unregister()
+        close_summary_window()
+        close_settings_window()
         close_dashboard_window()
         orb_widget.close()
         if tray is not None:
             tray.hide()
         controller.shutdown()
         app.quit()
+
+    lifecycle_bridge = _LifecycleBridge()
+    lifecycle_bridge.exit_signal.connect(exit_aura)
+    get_event_bus().subscribe(
+        AuraEvent.LIFECYCLE_EXIT_APP,
+        lambda _data: lifecycle_bridge.exit_signal.emit()
+    )
+
+    summary_bridge = SummaryBridge()
+    summary_bridge.summary_signal.connect(open_summary_window)
+    get_event_bus().subscribe(
+        AuraEvent.SUMMARY_READY,
+        lambda data: summary_bridge.summary_signal.emit(
+            str(data.get("title", "Summary")),
+            str(data.get("source_type", "Content")),
+            str(data.get("summary", "")),
+        )
+    )
 
     def on_widget_hidden() -> None:
         if tray is not None and tray.isVisible():
@@ -81,8 +116,12 @@ def main() -> int:
     orb_widget.raise_()
     orb_widget.activateWindow()
 
-    # 3b. Register global shortcut key (Ctrl+Alt+A) to hide/unhide the orb anywhere
-    hotkey_mgr = GlobalHotkeyManager(app, orb_widget.toggle_visibility)
+    # 3b. Register global shortcut key (Ctrl+Alt+A) and power-resume handler
+    def _on_power_resume() -> None:
+        if not controller.is_microphone_muted and controller.state != AssistantState.APPLICATION_EXITING:
+            controller.set_state(AssistantState.BACKGROUND_STANDBY)
+
+    hotkey_mgr = GlobalHotkeyManager(app, orb_widget.toggle_visibility, on_power_resume=_on_power_resume)
     hotkey_mgr.register()
     app._aura_hotkey = hotkey_mgr  # Prevent GC
 
@@ -95,6 +134,7 @@ def main() -> int:
         tray_menu.addAction("Show AURA", lambda: orb_widget.show_widget(expanded=False))
         tray_menu.addAction("Hide AURA", lambda: orb_widget.hide_to_background(notify=True))
         tray_menu.addAction("Open Dashboard", open_dashboard_window)
+        tray_menu.addAction("Stop Speaking / Summarising", controller.stop_speaking)
         tray_menu.addSeparator()
         tray_menu.addAction("Wake-Word Standby", lambda: (
             controller.unmute_microphone()
@@ -104,7 +144,7 @@ def main() -> int:
         tray_menu.addAction("Mute Microphone", controller.mute_microphone)
         tray_menu.addAction("Unmute Microphone", controller.unmute_microphone)
         tray_menu.addSeparator()
-        tray_menu.addAction("Settings", open_dashboard_window)
+        tray_menu.addAction("Settings", open_settings_window)
         tray_menu.addSeparator()
         tray_menu.addAction("Exit AURA", exit_aura)
 

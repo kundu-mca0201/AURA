@@ -23,6 +23,8 @@ from aura.core.assistant_controller import get_assistant_controller, AssistantSt
 class FloatingOrbWidget(QWidget):
     state_signal = Signal(str)
     response_signal = Signal(str)
+    hide_widget_signal = Signal()
+    show_widget_signal = Signal()
 
     COLLAPSED_W = 72
     COLLAPSED_H = 72
@@ -92,6 +94,28 @@ class FloatingOrbWidget(QWidget):
         """)
         top_bar.addWidget(self.status_label)
         top_bar.addStretch()
+
+        # Stop Speaking / Summarising Button (visible while speaking)
+        self.stop_speak_btn = QPushButton("⏹", self)
+        self.stop_speak_btn.setFixedSize(26, 26)
+        self.stop_speak_btn.setToolTip("Stop Speaking / Summarising")
+        self.stop_speak_btn.setStyleSheet("""
+            QPushButton {
+                background-color: #2B121A;
+                border: 1px solid #FF5252;
+                border-radius: 13px;
+                color: #FF8A80;
+                font-size: 11px;
+                font-weight: bold;
+            }
+            QPushButton:hover {
+                background-color: #FF5252;
+                color: #FFFFFF;
+            }
+        """)
+        self.stop_speak_btn.clicked.connect(self.controller.stop_speaking)
+        self.stop_speak_btn.hide()
+        top_bar.addWidget(self.stop_speak_btn)
 
         # Mic Toggle Button
         self.mic_btn = QPushButton("🎤", self)
@@ -207,10 +231,15 @@ class FloatingOrbWidget(QWidget):
             self.setFixedSize(self.EXPANDED_W, self.EXPANDED_H)
             for w in widgets:
                 w.show()
+            if self.current_state in (AssistantState.SPEAKING, AssistantState.PROCESSING) or self.controller.tts.is_speaking:
+                self.stop_speak_btn.show()
+            else:
+                self.stop_speak_btn.hide()
             self._clamp_to_screen()
             self.cmd_input.setFocus()
             self.setToolTip("")
         else:
+            self.stop_speak_btn.hide()
             for w in widgets:
                 w.hide()
             self.setFixedSize(self.COLLAPSED_W, self.COLLAPSED_H)
@@ -264,6 +293,8 @@ class FloatingOrbWidget(QWidget):
     def _connect_events(self) -> None:
         self.state_signal.connect(self._update_state)
         self.response_signal.connect(self._show_response)
+        self.hide_widget_signal.connect(lambda: self.hide_to_background(notify=False))
+        self.show_widget_signal.connect(lambda: self.show_widget(expanded=False))
 
         self.event_bus.subscribe(
             AuraEvent.STATE_CHANGED,
@@ -272,6 +303,14 @@ class FloatingOrbWidget(QWidget):
         self.event_bus.subscribe(
             AuraEvent.SPEAK_START,
             lambda data: self.response_signal.emit(data.get("text", ""))
+        )
+        self.event_bus.subscribe(
+            AuraEvent.LIFECYCLE_HIDE_WIDGET,
+            lambda _data: self.hide_widget_signal.emit()
+        )
+        self.event_bus.subscribe(
+            AuraEvent.LIFECYCLE_SHOW_WIDGET,
+            lambda _data: self.show_widget_signal.emit()
         )
 
     @Slot(str)
@@ -295,6 +334,10 @@ class FloatingOrbWidget(QWidget):
         }
         text, color = state_meta.get(self.current_state, ("● AURA STANDBY", "#00E5FF"))
         self.mic_btn.setText("🔇" if self.current_state == AssistantState.MICROPHONE_MUTED else "🎤")
+        if self._expanded and (self.current_state in (AssistantState.SPEAKING, AssistantState.PROCESSING) or self.controller.tts.is_speaking):
+            self.stop_speak_btn.show()
+        else:
+            self.stop_speak_btn.hide()
         self.status_label.setText(text)
         self.status_label.setStyleSheet(f"""
             color: {color};
@@ -458,8 +501,12 @@ class FloatingOrbWidget(QWidget):
 
         toggle_label = "Collapse to Circle" if self._expanded else "Open Command Panel"
         toggle_action = menu.addAction(toggle_label)
+        stop_speak_action = None
+        if self.current_state in (AssistantState.SPEAKING, AssistantState.PROCESSING) or self.controller.tts.is_speaking:
+            stop_speak_action = menu.addAction("⏹ Stop Task / Speaking")
         hide_action = menu.addAction("Hide Widget (Ctrl+Alt+A)")
         dash_action = menu.addAction("Open Dashboard")
+        settings_action = menu.addAction("Settings")
         menu.addSeparator()
         mic_label = "Unmute Microphone" if self.controller.is_microphone_muted else "Mute Microphone"
         mic_action = menu.addAction(mic_label)
@@ -469,10 +516,15 @@ class FloatingOrbWidget(QWidget):
         chosen = menu.exec(global_pos)
         if chosen == toggle_action:
             self.toggle_expand()
+        elif stop_speak_action is not None and chosen == stop_speak_action:
+            self.controller.stop_speaking()
         elif chosen == hide_action:
             self.hide_to_background()
         elif chosen == dash_action:
             self._open_dashboard()
+        elif chosen == settings_action:
+            from aura.ui.settings import open_settings_window
+            open_settings_window()
         elif chosen == mic_action:
             self._toggle_mic()
         elif chosen == exit_action:

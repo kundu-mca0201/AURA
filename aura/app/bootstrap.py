@@ -8,7 +8,7 @@ import sys
 import logging
 from pathlib import Path
 
-from aura.app.app_config import get_config
+from aura.app.app_config import get_config, refresh_ai_config_from_store
 from aura.database.db_manager import DatabaseManager
 from aura.automation.tool_registry import get_tool_registry
 from aura.security.permission_manager import get_permission_manager
@@ -19,13 +19,16 @@ def setup_logging() -> None:
     config = get_config()
     log_file = config.logs_dir / "aura.log"
 
+    handlers: list[logging.Handler] = [
+        logging.FileHandler(str(log_file), encoding="utf-8")
+    ]
+    if sys.stdout is not None:
+        handlers.append(logging.StreamHandler(sys.stdout))
+
     logging.basicConfig(
         level=logging.INFO,
         format="%(asctime)s [%(levelname)s] [%(name)s]: %(message)s",
-        handlers=[
-            logging.FileHandler(str(log_file), encoding="utf-8"),
-            logging.StreamHandler(sys.stdout)
-        ]
+        handlers=handlers
     )
     logging.info("==========================================")
     logging.info("PROJECT AURA // System Bootstrap Initiated")
@@ -38,8 +41,9 @@ def bootstrap_aura() -> None:
     """Bootstraps all core system components in correct dependency order."""
     setup_logging()
     
-    # 1. Initialize Database
+    # 1. Initialize Database & refresh encrypted AI credentials
     db = DatabaseManager()
+    refresh_ai_config_from_store()
     logging.info("Database initialized at: %s", db.db_path)
 
     # 2. Initialize Tool Registry

@@ -41,6 +41,30 @@ class WakeWordDetector:
         "ok aura",
         "okay aura",
     ]
+    BARGE_IN_STOP_PHRASES = [
+        "stop",
+        "stop it",
+        "stop now",
+        "stop that",
+        "please stop",
+        "stop task",
+        "cancel",
+        "cancel it",
+        "stop aura",
+        "aura stop",
+        "hey aura stop",
+        "ok aura stop",
+        "okay aura stop",
+        "stop speaking",
+        "stop talking",
+        "stop reading",
+        "stop summarizing",
+        "stop summary",
+        "quiet",
+        "pause",
+        "shut up",
+        "band",
+    ]
 
     def __init__(self):
         self.config = get_config().voice
@@ -121,7 +145,7 @@ class LocalWakeWordListener:
             self._model = vosk.Model(str(model_path))
             return self._model
 
-    def _create_recognizer(self, model, sample_rate: int):
+    def _create_recognizer(self, model, sample_rate: int, extra_phrases: Optional[list[str]] = None):
         import vosk
         find_fn = getattr(model, "vosk_model_find_word", None) or getattr(model, "FindWord", None)
         # Check whether target wake words exist in the model's lexicon for grammar-constrained spotting
@@ -142,24 +166,40 @@ class LocalWakeWordListener:
                 "hey aura", "hey ora", "hey hora",
                 "hello aura", "suno aura", "ok aura", "okay aura",
             ]
+            if extra_phrases:
+                candidate_phrases.extend(extra_phrases)
             if callable(find_fn):
                 valid_phrases = [
-                    p for p in candidate_phrases
+                    p for p in dict.fromkeys(candidate_phrases)
                     if all(find_fn(tok) >= 0 for tok in p.split())
                 ]
             else:
-                valid_phrases = candidate_phrases
+                valid_phrases = list(dict.fromkeys(candidate_phrases))
             grammar = json.dumps(valid_phrases + ["[unk]"])
             return vosk.KaldiRecognizer(model, sample_rate, grammar)
 
         return vosk.KaldiRecognizer(model, sample_rate)
 
-    def match_phrase(self, recognized_text: str) -> Tuple[bool, str]:
-        """Checks if locally decoded text contains a valid wake phrase without emitting duplicate events."""
+    def match_phrase(
+        self,
+        recognized_text: str,
+        extra_phrases: Optional[list[str]] = None,
+        suppress_wake_words: bool = False,
+    ) -> Tuple[bool, str]:
+        """Checks if locally decoded text contains a valid barge-in stop or wake phrase."""
         clean = (recognized_text or "").strip().lower()
         if not clean:
             return False, ""
-        for ww in self.detector.wake_words:
+        # Always prioritize barge-in stop phrases FIRST (e.g. "hey aura stop" -> "stop", not "hey aura")
+        if extra_phrases:
+            stop_targets = sorted(dict.fromkeys(extra_phrases), key=len, reverse=True)
+            for sp in stop_targets:
+                if clean == sp or re.search(rf"\b{re.escape(sp)}\b", clean):
+                    return True, sp
+        if suppress_wake_words:
+            return False, ""
+        targets = sorted(dict.fromkeys(self.detector.wake_words), key=len, reverse=True)
+        for ww in targets:
             if clean == ww or re.search(rf"\b{re.escape(ww)}\b", clean):
                 return True, ww
         return False, ""
@@ -167,11 +207,13 @@ class LocalWakeWordListener:
     def wait_for_wake_word(
         self,
         stop_event: threading.Event,
-        sample_rate: Optional[int] = None
+        sample_rate: Optional[int] = None,
+        barge_in: bool = False,
+        suppress_wake_words: bool = False,
     ) -> Optional[str]:
         """
-        Blocks in local standby listening for a wake word until detected or stop_event is set.
-        Returns the detected wake phrase string, or None if interrupted/stopped.
+        Blocks in local standby (or TTS barge-in mode) listening for a wake word
+        or direct stop phrase until detected or stop_event is set.
         """
         if stop_event.is_set():
             return None
@@ -183,6 +225,7 @@ class LocalWakeWordListener:
 
         rate = sample_rate or self.config.wake_word_sample_rate
         model = self._load_model()
+        extra = WakeWordDetector.BARGE_IN_STOP_PHRASES if barge_in else None
 
         import sounddevice as sd
 
@@ -190,10 +233,15 @@ class LocalWakeWordListener:
             if stop_event.is_set():
                 return None
 
-            rec = self._create_recognizer(model, rate)
+            rec = self._create_recognizer(model, rate, extra_phrases=extra)
             block_frames = int(rate * 0.2)  # 200ms audio slices
+            barge_frames = 0
 
-            logger.info("Entered local offline wake-word standby (grammar_mode=%s).", self._use_grammar)
+            logger.info(
+                "Entered local offline %s (grammar_mode=%s).",
+                "speech barge-in standby" if barge_in else "wake-word standby",
+                self._use_grammar,
+            )
             try:
                 with sd.RawInputStream(
                     samplerate=rate,
@@ -206,24 +254,45 @@ class LocalWakeWordListener:
                         if stop_event.is_set():
                             break
                         raw_bytes = bytes(data)
+                        barge_frames += 1
                         if rec.AcceptWaveform(raw_bytes):
                             res = json.loads(rec.Result())
                             text = res.get("text", "")
+                            barge_frames = 0
                         else:
                             partial = json.loads(rec.PartialResult())
                             text = partial.get("partial", "")
 
-                        matched, phrase = self.match_phrase(text)
+                        matched, phrase = self.match_phrase(
+                            text,
+                            extra_phrases=extra,
+                            suppress_wake_words=suppress_wake_words,
+                        )
                         if matched:
-                            logger.info("Local wake word detected: '%s' (from '%s')", phrase, text)
+                            logger.info(
+                                "Local %s detected: '%s' (from '%s')",
+                                "barge-in phrase" if barge_in else "wake word",
+                                phrase,
+                                text,
+                            )
                             self.event_bus.publish(
                                 AuraEvent.WAKE_WORD_DETECTED,
-                                {"wake_word": phrase, "source": "local_vosk"}
+                                {"wake_word": phrase, "source": "local_vosk_barge_in" if barge_in else "local_vosk"}
                             )
                             return phrase
+
+                        # During continuous speaker TTS playback, reset Vosk every ~1.6s if only [unk]
+                        # noise is accumulating so speaker bleed never buries a fresh "stop" utterance.
+                        if barge_in and barge_frames >= 8 and (not text or set(text.split()) <= {"[unk]"}):
+                            barge_frames = 0
+                            reset_fn = getattr(rec, "Reset", None)
+                            if callable(reset_fn):
+                                reset_fn()
+                            else:
+                                rec = self._create_recognizer(model, rate, extra_phrases=extra)
             except Exception as e:
                 logger.error("Local wake-word audio stream error: %s", e)
-                time.sleep(0.5)
+                stop_event.wait(1.0)
 
         return None
 

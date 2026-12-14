@@ -36,13 +36,18 @@ class DatabaseManager:
             self.db_path = str(db_path)
 
         self._local = threading.local()
+        self._conn_lock = threading.Lock()
+        self._all_connections: list[sqlite3.Connection] = []
         self._init_db()
         self._initialized = True
 
     def _get_connection(self) -> sqlite3.Connection:
         if not hasattr(self._local, "conn") or self._local.conn is None:
-            self._local.conn = sqlite3.connect(self.db_path, check_same_thread=False)
-            self._local.conn.row_factory = sqlite3.Row
+            conn = sqlite3.connect(self.db_path, check_same_thread=False)
+            conn.row_factory = sqlite3.Row
+            self._local.conn = conn
+            with self._conn_lock:
+                self._all_connections.append(conn)
         return self._local.conn
 
     def _init_db(self) -> None:
@@ -196,6 +201,21 @@ class DatabaseManager:
 
     def close(self) -> None:
         if hasattr(self._local, "conn") and self._local.conn is not None:
-            self._local.conn.close()
+            try:
+                self._local.conn.close()
+            except Exception:
+                pass
+            self._local.conn = None
+
+    def close_all(self) -> None:
+        """Closes all thread-local SQLite connections cleanly during app shutdown."""
+        with self._conn_lock:
+            for conn in self._all_connections:
+                try:
+                    conn.close()
+                except Exception:
+                    pass
+            self._all_connections.clear()
+        if hasattr(self._local, "conn"):
             self._local.conn = None
 

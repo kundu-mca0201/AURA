@@ -109,11 +109,15 @@ class AuraDashboardWindow(QWidget):
         self.table.horizontalHeader().setSectionResizeMode(3, QHeaderView.ResizeToContents)
         layout.addWidget(self.table)
 
-        # Refresh button
+        # Refresh, Settings, Clear buttons
         btn_layout = QHBoxLayout()
         refresh_btn = QPushButton("🔄 Refresh Logs")
         refresh_btn.clicked.connect(self._refresh_logs)
         btn_layout.addWidget(refresh_btn)
+
+        settings_btn = QPushButton("⚙ Settings")
+        settings_btn.clicked.connect(self._open_settings)
+        btn_layout.addWidget(settings_btn)
 
         clear_btn = QPushButton("Clear History")
         clear_btn.setStyleSheet("border-color: #FF5252; color: #FF5252;")
@@ -168,6 +172,10 @@ class AuraDashboardWindow(QWidget):
             self.table.setItem(row, 3, status_item)
 
             self.table.setItem(row, 4, QTableWidgetItem(entry["result_message"] or ""))
+
+    def _open_settings(self) -> None:
+        from aura.ui.settings import open_settings_window
+        open_settings_window()
 
     def _clear_logs(self) -> None:
         conn = self.db._get_connection()

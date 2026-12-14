@@ -10,6 +10,7 @@ import shutil
 import psutil
 import logging
 import subprocess
+from pathlib import Path
 from typing import Any, Optional
 
 logger = logging.getLogger("Aura.AppController")
@@ -20,6 +21,7 @@ class AppController:
     APP_ALIASES: dict[str, list[str]] = {
         "chrome": ["chrome", "google chrome", "googlechrome"],
         "edge": ["msedge", "edge", "microsoft edge"],
+        "browser": ["browser", "web browser", "internet browser"],
         "firefox": ["firefox", "mozilla firefox"],
         "whatsapp": ["whatsapp", "whatsapp desktop"],
         "notepad": ["notepad"],
@@ -42,6 +44,7 @@ class AppController:
     APP_COMMANDS: dict[str, str] = {
         "chrome": "chrome",
         "edge": "msedge",
+        "browser": "https://www.google.com",
         "firefox": "firefox",
         "whatsapp": "whatsapp:",
         "notepad": "notepad",
@@ -72,32 +75,93 @@ class AppController:
         return None
 
     @classmethod
+    def _find_start_menu_shortcut(cls, app_name: str) -> Optional[Path]:
+        """Searches Windows Start Menu & Desktop shortcuts (.lnk) for installed apps."""
+        clean = app_name.strip().lower().replace(" ", "")
+        if not clean:
+            return None
+        search_roots = [
+            Path(os.getenv("APPDATA", "")) / "Microsoft" / "Windows" / "Start Menu" / "Programs",
+            Path(os.getenv("PROGRAMDATA", r"C:\ProgramData")) / "Microsoft" / "Windows" / "Start Menu" / "Programs",
+            Path.home() / "Desktop",
+        ]
+        exact_match: Optional[Path] = None
+        partial_match: Optional[Path] = None
+        for root in search_roots:
+            if not root.exists():
+                continue
+            try:
+                for lnk in root.rglob("*.lnk"):
+                    stem_norm = lnk.stem.lower().replace(" ", "")
+                    if stem_norm == clean:
+                        exact_match = lnk
+                        break
+                    if clean in stem_norm and partial_match is None:
+                        partial_match = lnk
+                if exact_match:
+                    break
+            except Exception:
+                continue
+        return exact_match or partial_match
+
+    @classmethod
     def launch_application(cls, app_name: str) -> tuple[bool, str]:
-        """Launches an application safely."""
+        """Launches a verified application or installed Start Menu shortcut safely."""
         clean_name = app_name.strip()
+        if not clean_name:
+            return False, "No application name specified."
+
         app_key = cls.resolve_app_key(clean_name)
-        target_cmd = cls.APP_COMMANDS.get(app_key, clean_name) if app_key else clean_name
+        target_cmd = cls.APP_COMMANDS.get(app_key, "") if app_key else ""
 
         try:
-            logger.info("Launching application: '%s' (command: '%s')", app_name, target_cmd)
-            
-            # Special case for URI schemes like whatsapp: or ms-settings:
-            if target_cmd.endswith(":") or target_cmd.startswith("start "):
-                os.system(f"start {target_cmd}")
+            logger.info("Launching application: '%s' (resolved: '%s')", app_name, target_cmd or "shortcut/path lookup")
+
+            # Default browser alias opens default web browser safely
+            if target_cmd.startswith("https://"):
+                import webbrowser
+                webbrowser.open(target_cmd)
                 return True, f"Opened {app_name}"
 
-            # Check if command is on PATH or standard executable
-            if shutil.which(target_cmd) or target_cmd in ("notepad", "calc", "explorer", "taskmgr", "mspaint", "cmd", "powershell", "wt"):
+            # Dedicated WhatsApp Desktop Store/WebView2 foreground activation
+            if app_key == "whatsapp":
+                from aura.integrations.whatsapp.whatsapp_controller import WhatsAppController
+                if WhatsAppController.ensure_whatsapp_open():
+                    return True, "Opened WhatsApp"
+
+            # URI schemes like whatsapp:, spotify:, ms-settings:
+            if target_cmd.endswith(":") or target_cmd.startswith("start "):
+                uri = target_cmd.removeprefix("start ").strip()
+                os.startfile(uri)
+                return True, f"Opened {app_name}"
+
+            # Standard Windows built-ins or resolved executable on PATH
+            if target_cmd and (
+                shutil.which(target_cmd)
+                or target_cmd in ("notepad", "calc", "explorer", "taskmgr", "mspaint", "cmd", "powershell", "wt")
+            ):
                 subprocess.Popen(
-                    target_cmd,
-                    shell=True,
+                    [target_cmd],
                     creationflags=subprocess.CREATE_NEW_PROCESS_GROUP
                 )
                 return True, f"Opened {app_name}"
 
-            # Try start command via shell
-            os.system(f"start {target_cmd}")
-            return True, f"Opening {app_name}"
+            # Dynamic Start Menu / Desktop shortcut lookup for any installed Windows app
+            shortcut = cls._find_start_menu_shortcut(clean_name)
+            if shortcut is not None:
+                os.startfile(str(shortcut))
+                return True, f"Opened {shortcut.stem}"
+
+            # Direct safe PATH executable lookup (no shell=True)
+            resolved_bin = shutil.which(clean_name)
+            if resolved_bin:
+                subprocess.Popen(
+                    [resolved_bin],
+                    creationflags=subprocess.CREATE_NEW_PROCESS_GROUP
+                )
+                return True, f"Opened {app_name}"
+
+            return False, f"Could not find installed application '{app_name}'."
         except Exception as e:
             logger.error("Failed to launch application '%s': %s", app_name, e)
             return False, f"Could not launch {app_name}: {e}"

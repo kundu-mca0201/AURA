@@ -43,6 +43,10 @@ class AuraEvent(str, Enum):
     WIDGET_CLICKED = "widget_clicked"
     OPEN_DASHBOARD = "open_dashboard"
     SYSTEM_NOTIFICATION = "system_notification"
+    LIFECYCLE_HIDE_WIDGET = "lifecycle_hide_widget"
+    LIFECYCLE_SHOW_WIDGET = "lifecycle_show_widget"
+    LIFECYCLE_EXIT_APP = "lifecycle_exit_app"
+    SUMMARY_READY = "summary_ready"
 
 
 class EventBus:

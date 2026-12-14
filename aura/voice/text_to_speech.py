@@ -29,10 +29,12 @@ class TTSEngine:
         self._speech_queue: queue.Queue[Optional[str]] = queue.Queue()
         self._is_speaking = False
         self._stop_requested = False
+        self._current_text = ""
         self._idle_event = threading.Event()
         self._idle_event.set()
         self._active_process = None
         self._state_lock = threading.Lock()
+        self._pygame_lock = threading.Lock()
         self._worker_thread = threading.Thread(target=self._process_queue, daemon=True, name="Aura-TTS-Worker")
         self._worker_thread.start()
 
@@ -42,17 +44,21 @@ class TTSEngine:
             return
 
         if block:
-            self._idle_event.clear()
-            self._is_speaking = True
+            with self._state_lock:
+                self._stop_requested = False
+                self._idle_event.clear()
+                self._is_speaking = True
             try:
                 self._synthesize_and_play(clean_text)
             finally:
-                if self._speech_queue.empty():
-                    self._is_speaking = False
-                    self._idle_event.set()
+                with self._state_lock:
+                    if self._speech_queue.empty():
+                        self._is_speaking = False
+                        self._idle_event.set()
         else:
             # Mark speaking active BEFORE enqueuing to eliminate mic-pickup race
             with self._state_lock:
+                self._stop_requested = False
                 self._is_speaking = True
                 self._idle_event.clear()
                 self._speech_queue.put(clean_text)
@@ -62,8 +68,9 @@ class TTSEngine:
         return self._idle_event.wait(timeout=timeout)
 
     def stop(self) -> None:
-        self._stop_requested = True
+        """Immediately interrupts any active TTS synthesis/playback and clears queued utterances."""
         with self._state_lock:
+            self._stop_requested = True
             while not self._speech_queue.empty():
                 try:
                     item = self._speech_queue.get_nowait()
@@ -71,18 +78,27 @@ class TTSEngine:
                         self._speech_queue.task_done()
                 except queue.Empty:
                     break
-        try:
-            import pygame
-            if pygame.mixer.get_init():
-                pygame.mixer.music.stop()
-        except Exception:
-            pass
+        with self._pygame_lock:
+            try:
+                import pygame
+                if pygame.mixer.get_init():
+                    pygame.mixer.music.stop()
+                    pygame.mixer.music.unload()
+            except Exception:
+                pass
         proc = self._active_process
         if proc is not None:
             try:
                 proc.terminate()
+                proc.wait(timeout=0.5)
             except Exception:
-                pass
+                try:
+                    proc.kill()
+                except Exception:
+                    pass
+        with self._state_lock:
+            self._is_speaking = False
+            self._idle_event.set()
 
     def shutdown(self) -> None:
         """Stops playback and shuts down the TTS background worker cleanly."""
@@ -95,6 +111,10 @@ class TTSEngine:
     def is_speaking(self) -> bool:
         return self._is_speaking or not self._idle_event.is_set()
 
+    @property
+    def current_text(self) -> str:
+        return self._current_text
+
     def _process_queue(self) -> None:
         while True:
             try:
@@ -102,8 +122,8 @@ class TTSEngine:
                 if text is None:
                     self._speech_queue.task_done()
                     break
-                self._stop_requested = False
-                self._synthesize_and_play(text)
+                if not self._stop_requested:
+                    self._synthesize_and_play(text)
                 self._speech_queue.task_done()
                 with self._state_lock:
                     if self._speech_queue.empty():
@@ -117,29 +137,34 @@ class TTSEngine:
                         self._idle_event.set()
 
     def _synthesize_and_play(self, text: str) -> None:
+        if self._stop_requested:
+            return
+        self._current_text = text
         self._is_speaking = True
         self._idle_event.clear()
         self.event_bus.publish(AuraEvent.SPEAK_START, {"text": text})
 
         played = False
-        # 1. Attempt High-Fidelity Neural TTS via edge-tts
-        if self.config.tts_engine == "edge-tts" and not self._stop_requested:
-            played = self._speak_edge_tts(text)
+        try:
+            # 1. Attempt High-Fidelity Neural TTS via edge-tts
+            if self.config.tts_engine == "edge-tts" and not self._stop_requested:
+                played = self._speak_edge_tts(text)
 
-        # 2. If Neural failed or offline mode, fallback to Windows native SAPI/PowerShell
-        if not played and not self._stop_requested:
-            played = self._speak_windows_native(text)
+            # 2. If Neural failed or offline mode, fallback to Windows native SAPI/PowerShell
+            if not played and not self._stop_requested:
+                played = self._speak_windows_native(text)
 
-        # 3. If all else fails, use console log or audio beep
-        if not played and not self._stop_requested:
-            logger.warning("[TTS Fallback]: %s", text)
-            try:
-                import winsound
-                winsound.MessageBeep(winsound.MB_ICONASTERISK)
-            except Exception:
-                pass
-
-        self.event_bus.publish(AuraEvent.SPEAK_END, {"text": text})
+            # 3. If all else fails, use console log or audio beep
+            if not played and not self._stop_requested:
+                logger.warning("[TTS Fallback]: %s", text)
+                try:
+                    import winsound
+                    winsound.MessageBeep(winsound.MB_ICONASTERISK)
+                except Exception:
+                    pass
+        finally:
+            self._current_text = ""
+            self.event_bus.publish(AuraEvent.SPEAK_END, {"text": text})
 
     def _speak_edge_tts(self, text: str) -> bool:
         try:
@@ -163,20 +188,35 @@ class TTSEngine:
             loop.run_until_complete(_generate())
             loop.close()
 
-            if not temp_file.exists() or temp_file.stat().st_size == 0:
-                return False
+            if self._stop_requested or not temp_file.exists() or temp_file.stat().st_size == 0:
+                try:
+                    temp_file.unlink(missing_ok=True)
+                except Exception:
+                    pass
+                return self._stop_requested
 
             # Play audio via pygame mixer
-            if not pygame.mixer.get_init():
-                pygame.mixer.init()
-            
-            pygame.mixer.music.load(str(temp_file))
-            pygame.mixer.music.play()
+            with self._pygame_lock:
+                if self._stop_requested:
+                    temp_file.unlink(missing_ok=True)
+                    return True
+                if not pygame.mixer.get_init():
+                    pygame.mixer.init()
+                pygame.mixer.music.load(str(temp_file))
+                pygame.mixer.music.play()
 
-            while pygame.mixer.music.get_busy() and not self._stop_requested:
-                time.sleep(0.05)
+            while not self._stop_requested:
+                with self._pygame_lock:
+                    busy = pygame.mixer.get_init() and pygame.mixer.music.get_busy()
+                if not busy:
+                    break
+                time.sleep(0.04)
 
-            pygame.mixer.music.unload()
+            with self._pygame_lock:
+                if pygame.mixer.get_init():
+                    if self._stop_requested:
+                        pygame.mixer.music.stop()
+                    pygame.mixer.music.unload()
 
             try:
                 temp_file.unlink(missing_ok=True)
@@ -204,8 +244,16 @@ class TTSEngine:
                 creationflags=subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
             )
             try:
-                self._active_process.wait(timeout=15)
-                return self._active_process.returncode == 0
+                deadline = time.monotonic() + 45.0
+                while self._active_process.poll() is None:
+                    if self._stop_requested:
+                        self._active_process.terminate()
+                        return True
+                    if time.monotonic() >= deadline:
+                        self._active_process.terminate()
+                        return False
+                    time.sleep(0.08)
+                return self._active_process.returncode == 0 or self._stop_requested
             finally:
                 self._active_process = None
         except Exception as e:
